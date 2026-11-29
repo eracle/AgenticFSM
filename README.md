@@ -1,3 +1,5 @@
+![AgenticFSM Logo](docs/logo.png)
+
 # AgenticFSM
 
 State machines for things that take days: orders, tickets, applications. You declare the states
