@@ -260,6 +260,80 @@ def test_an_effect_that_raises_leaves_nothing_written(backend, table):
     assert len(orders.history(1)) == 2
 
 
+# ── A machine's own handler ahead of every state's ──
+
+
+class Hold(Handler):
+    """Says "not now" for an order on hold, and hands over to the state's handler otherwise."""
+
+    reads_only = True
+
+    def __init__(self, then):
+        self.then = then
+
+    def run(self, entity, targets):
+        return None if getattr(entity, "on_hold", False) else self.then
+
+    @property
+    def label(self):
+        return f"hold, then {self.then.label}"
+
+
+class HoldableOrders(Machine):
+    def handler_of(self, state):
+        return Hold(state.handler)
+
+
+def holdable_orders(backend, table, **handlers):
+    states = order_states(**handlers)
+    return HoldableOrders(states, order_edges(states), load=lambda order_id: table[order_id], backend=backend)
+
+
+def test_a_machines_own_handler_runs_ahead_of_every_states_and_hands_over_to_it(backend, table):
+    orders = holdable_orders(backend, table)
+    table["1"] = new_order(payment_cleared=True, tracking_number="TRK1", on_hold=True)
+    orders.start(1)
+
+    assert orders.progress(1) == []
+    assert orders.progress_all() == []
+
+    table["1"].on_hold = False
+    assert [(m.to_state, m.decided_by) for m in orders.progress(1)] == [("paid", "code"), ("shipped", "code")]
+
+
+def test_due_asks_the_machines_own_handler_first(backend, table):
+    orders = holdable_orders(backend, table)
+    table["1"], table["2"] = new_order(on_hold=True), new_order()
+    orders.start_all([1, 2])
+
+    assert orders.due() == ["2"]
+
+
+def test_an_answer_is_taken_only_past_the_machines_own_handler(backend, table):
+    orders = holdable_orders(backend, table, paid=Decide(prompt=lambda order: "Has it shipped?", schema=Decision))
+    table["1"] = new_order(payment_cleared=True, on_hold=True)
+    orders.start(1)
+    orders.fire(1, entity=new_order(payment_cleared=True))
+
+    with pytest.raises(TransitionError, match='says "not now"'):
+        orders.fire(1, answer="shipped")
+    with pytest.raises(TransitionError, match='says "not now"'):
+        orders.brief(1)
+
+    table["1"].on_hold = False
+    assert orders.brief(1).state == "paid"
+    assert orders.fire(1, answer="shipped").decided_by == "agent"
+
+
+def test_the_graph_names_the_handler_the_machine_runs(backend, table):
+    orders = holdable_orders(backend, table)
+
+    labels = {state.value: state.handler for state in orders.graph().states}
+
+    assert labels["pending"] == "hold, then await_payment"
+    assert labels["delivered"] is None
+
+
 # ── The lock ──
 
 

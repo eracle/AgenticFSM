@@ -327,6 +327,30 @@ class Order(States):
 - **A function can pass the decision to any handler**, not only a `Decide`: an object of your
   own `Handler` subclass, with a `run(entity, targets)` that returns what a function would.
 
+### One check ahead of every state
+
+When the same question comes before every state's own work (is the order on hold?), don't repeat
+it in each handler. Subclass `Machine` and override `handler_of(state)`, which returns the
+handler the machine runs for a state. Return one of your own that settles the case it knows and
+passes the decision to the state's handler otherwise.
+
+```python
+class Hold(Handler):
+    reads_only = True
+
+    def __init__(self, then):
+        self.then = then
+
+    def run(self, order, targets):
+        return None if order.on_hold else self.then   # not now, or the state's own handler
+
+class HoldableOrders(Machine):
+    def handler_of(self, state):
+        return Hold(state.handler)
+```
+
+`fire`, `progress`, `due`, `brief`, an answer and `graph()` all read a state's handler there.
+
 ### An effect that goes with the decision
 
 When a decision carries something to act on, such as a note the model wrote for the customer,

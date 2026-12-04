@@ -67,6 +67,11 @@ reachable. Then:
 | `graph()` | states (each with its handler's `label`) and edges as data |
 | `on_move(listener)` | adds a listener, called with the `Move` after every move and start; returns it, so it decorates |
 
+**One seam for a machine's own handler.** `Machine.handler_of(state)` returns `state.handler`,
+and it is where `_try`, `_would_move`, `_decide_for` and `graph` read a state's handler. A
+subclass overrides it to put a handler of its own ahead of every state's: one that hands over to
+`state.handler` when it has nothing to decide. The build-time checks still read the declaration.
+
 **Narrowing a run.** `due` and `progress_all` take three narrowings, and the CLI passes the
 first two as `--tag` and `--limit`:
 

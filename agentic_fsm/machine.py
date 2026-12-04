@@ -119,13 +119,24 @@ class Machine:
         return Graph(
             name=self.name,
             states=[
-                StateInfo(
-                    s.name, s.value, s.kind, s.description, tuple(sorted(s.tags)), s.handler.label if s.handler else None
-                )
+                StateInfo(s.name, s.value, s.kind, s.description, tuple(sorted(s.tags)), self._label_of(s))
                 for s in self.states
             ],
             edges=[(e.from_state.value, e.to_state.value) for e in self.edges],
         )
+
+    def handler_of(self, state: States) -> Handler:
+        """The handler the machine runs for an entity in ``state``: the one the state declares.
+
+        A subclass overrides it to put a handler of its own ahead of a state's: it returns one
+        that hands over to ``state.handler`` when it has nothing to decide. Every run, ``due``,
+        ``brief``, an answer and ``graph`` read a state's handler here.
+        """
+        return state.handler
+
+    def _label_of(self, state: States) -> str | None:
+        """What the state's handler is called; ``None`` for a final state, which has none."""
+        return None if state.is_final else self.handler_of(state).label
 
     # ── Reads ──
 
@@ -336,7 +347,7 @@ class Machine:
         a move made meanwhile is seen by the next call, and ``fire`` reads the state again
         under the lock.
         """
-        handler, entity = state.handler, None
+        handler, entity = self.handler_of(state), None
         while handler.reads_only:
             entity = self._entity(current, entity)
             result = handler.run(entity, self._targets[state])
@@ -355,7 +366,7 @@ class Machine:
 
     def _try(self, current: Current, state: States, entity) -> Move | None:
         """Run the state's handler and each handler it hands over to; write the move the last one decides."""
-        handler, targets = state.handler, self._targets[state]
+        handler, targets = self.handler_of(state), self._targets[state]
         result = handler.run(entity, targets)
         while isinstance(result, Handler):
             handler = result
@@ -381,7 +392,7 @@ class Machine:
         It is the state's handler, or the one that handler hands over to. A handler is run to find out
         only if it only reads; one that settles the move itself leaves nothing to decide.
         """
-        handler, subject = state.handler, f"{self.name}:{current.entity}"
+        handler, subject = self.handler_of(state), f"{self.name}:{current.entity}"
         while not isinstance(handler, Decide):
             if not handler.reads_only:
                 raise TransitionError(
