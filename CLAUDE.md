@@ -6,7 +6,8 @@
   OpenOutFind, OpenOutSend and OpenOutLearn.
 - **Always work on `main`.** Never create or switch to a feature branch.
 - **Every green push to `main` is a release.** `.github/workflows/deploy.yml` runs the tests, then
-  derives the version from the commit count and publishes to PyPI via trusted publishing
+  derives the version from the commit count since the tag `v<base>.0` (cut on the commit that
+  bumps the base and pushed before it, so that commit releases `<base>.0`) and publishes to PyPI via trusted publishing
   (environment `pypi`). `needs: test` is the whole gate.
 - **No memory**: never use the auto-memory system.
 - **No roadmap here.** Work is tracked in `openoutreach-docs/roadmap/AgenticFSM/`. The design,
