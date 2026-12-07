@@ -88,8 +88,8 @@ def test_show_prints_the_states_with_their_handlers_and_descriptions_then_the_ed
     states, edges = out.split("\n\n")[1:]
     assert "pending    initial  await_payment   Placed, not paid yet" in states
     assert "delivered  final    -               The carrier delivered it" in states
-    assert edges.splitlines()[0].split() == ["from", "to"]
-    assert ["pending", "paid"] in [line.split() for line in edges.splitlines()]
+    assert edges.splitlines()[0].split() == ["from", "to", "when"]
+    assert ["pending", "paid", "-"] in [line.split() for line in edges.splitlines()]
 
 
 def test_show_json_is_the_graph(capsys, cli_orders):

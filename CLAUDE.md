@@ -33,9 +33,9 @@ by whoever knows something new. A machine is three plain Python things.
   class is a real `str` enum (`Order.paid == "paid"`, usable as a Pydantic type) whose members
   keep their description, kind, tags and handler. The description is required; it's the state's
   definition. `handler=` is the one handler that decides where an entity goes from the state
-  (`States.handler`); a final state has none. `tags=` makes a state a queue (see *Narrowing a
+  (`States.handler`); a final state has none, nor does one left only on conditions. `tags=` makes a state a queue (see *Narrowing a
   run* below).
-- **Handlers** (`handlers.py`): a state has exactly one, and it has no name: the state identifies
+- **Handlers** (`handlers.py`): a state has at most one, and it has no name: the state identifies
   it. `Handler` is the abstract base, with `run(entity, targets)` and three attributes the machine
   reads: `reads_only` (`due` may run it), `decided_by` (who its moves are logged under,
   default `code`) and `effect` (run with the result before the move is written). A plain
@@ -45,19 +45,27 @@ by whoever knows something new. A machine is three plain Python things.
   which the machine then runs with the same targets (`Machine._try`); a `Decide` is one (see
   *Decide*). `@check` marks a function that only reads: it sets an attribute on the function,
   which `FunctionHandler` reads into `reads_only`, and refuses a `Handler` object.
-- **Edges**: one list of `(from, to)` pairs; `from` may be a tuple. A state's handler may return
-  only the states its state has an edge to (`Machine._targets`).
+- **Edges**: one list of `(from, to)` or `(from, to, when)` tuples; `from` may be a tuple. A state's
+  handler may return only the states its state has an edge to (`Machine._targets`).
+- **Conditions**: an edge's `when`, a function of the entity or a `Handler` that only reads, made
+  one by `as_handler`. It returns something falsy, `True`, or a `Decision` whose `to` is the edge's
+  target; anything else raises `TransitionError`. `Machine._deciding(state)` puts a state's
+  conditions ahead of its handler as one `Handler`, `Conditions`, which hands over to `Taken` (the
+  edge whose condition held, with the condition's `decided_by` and `effect`) or to the handler. The
+  targets a handler runs with, and so what a `Decide` offers its model, are the edges without a
+  condition (`Machine._offered`); a move is checked against all of them, so a subclass's own
+  handler may take a conditional edge. One pair may be listed with a condition and without.
 
 `Machine(states, edges, load=, backend=, name=)` (`machine.py`) checks the declaration and raises
-`MachineError` naming the state or edge: one initial state, a handler on every state but a final
-one and none on those, no edges out of a final state, no other state without one, every state
-reachable. Then:
+`MachineError` naming the state or edge: one initial state, a handler on every state with an edge
+that has no condition and on no other, no edges out of a final state, no other state without one,
+every state reachable. Then:
 
 | Call | Does |
 |---|---|
 | `start(id)` | puts an entity in the initial state; `AlreadyStarted` if it has one |
 | `start_all(ids)` | starts each id with no state yet (one `all_current` read, then a `start` each; a rival's `AlreadyStarted` is skipped), for entities another program makes |
-| `fire(id)` | runs the handler of the entity's state, and each handler it hands over to; returns the logged `Move`, or `None` for "not now" |
+| `fire(id)` | tries the conditions of the entity's state, then runs its handler, and each handler it hands over to; returns the logged `Move`, or `None` for "not now" |
 | `fire(id, entity=)` | the same, on the entity already in hand instead of `load(id)` (`brief` takes it too) |
 | `fire(id, answer=)` | decides in a `Decide`'s place; no model call, the prompt doesn't run, its `effect` does |
 | `brief(id)` | the `Brief` a `Decide` would give the model: state, instructions, prompt, choices, schema, tools |
@@ -65,13 +73,14 @@ reachable. Then:
 | `progress_all()` | per unfinished entity, runs its state's handler: at most one move per entity per call, each entity locked and committed on its own. An entity that raises is recorded and the rest tried; then `ProgressError(moves, failures)` |
 | `due()` | the unfinished entities their state's handler could move now, writing nothing and taking no lock: a handler that only reads runs (and so does one it hands over to, if that only reads too); any other handler makes the entity due untried (`_would_move`) |
 | `state_of(id)`, `in_state(state)`, `history(id)` | reads |
-| `graph()` | states (each with its handler's `label`) and edges as data |
+| `graph()` | states (each with its handler's `label`) and edges as data: pairs, with each one's condition's `label` beside them in `conditions` |
 | `on_move(listener)` | adds a listener, called with the `Move` after every move and start; returns it, so it decorates |
 
 **One seam for a machine's own handler.** `Machine.handler_of(state)` returns `state.handler`,
-and it is where `_try`, `_would_move`, `_decide_for` and `graph` read a state's handler. A
-subclass overrides it to put a handler of its own ahead of every state's: one that hands over to
-`state.handler` when it has nothing to decide. The build-time checks still read the declaration.
+and it is where `_deciding` (for `_try`, `_would_move` and `_decide_for`) and `graph` read a
+state's handler. A subclass overrides it to put a handler of its own ahead of every state's: one
+that hands over to `state.handler` when it has nothing to decide. The conditions of a state's
+edges come before it. The build-time checks still read the declaration.
 
 **Narrowing a run.** `due` and `progress_all` take three narrowings, and the CLI passes the
 first two as `--tag` and `--limit`:
@@ -128,7 +137,7 @@ can't name the class being built, and `to` is narrowed when it runs.
   the field's description. The machine checks the result against the state's edges afterwards
   either way. A model that keeps answering outside them raises Pydantic AI's
   `UnexpectedModelBehavior`, and nothing is logged. A `Decide` a function hands over to is
-  offered every target of the state, those only the function's facts lead to included: the
+  offered every unconditional target of the state, those only the function's facts lead to included: the
   states' descriptions are what tell the model which is which.
 - **Answer**: `Decide.parse(answer, targets)` validates a dict, a JSON object or a bare state value
   against the same narrowed schema. The machine raises `TransitionError` on an invalid one.

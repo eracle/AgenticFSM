@@ -148,9 +148,9 @@ def test_refuses_a_state_from_another_machine():
         build(Door, [*DOOR_EDGES, (Door.closed, Order.paid)])
 
 
-@pytest.mark.parametrize("edge", [(Door.closed, Door.open, open_it), "closed -> open", [Door.closed, Door.open]])
-def test_refuses_an_edge_that_is_not_a_pair(edge):
-    with pytest.raises(MachineError, match=r"edge 3 is .*an edge is a \(from, to\) tuple"):
+@pytest.mark.parametrize("edge", [(Door.closed,), "closed -> open", [Door.closed, Door.open]])
+def test_refuses_an_edge_that_is_not_a_tuple_of_two_or_three(edge):
+    with pytest.raises(MachineError, match=r"edge 3 is .*an edge is a \(from, to\) or a \(from, to, when\) tuple"):
         build(Door, [*DOOR_EDGES, edge])
 
 

@@ -1,5 +1,5 @@
-"""A machine: a ``States`` class whose states each name their handler, one list of ``(from, to)``
-edges, and a state backend.
+"""A machine: a ``States`` class whose states each name their handler, one list of edges, and a
+state backend.
 
     orders = Machine(Order, EDGES, load=get_order)
 
@@ -7,6 +7,9 @@ A state's handler is a function of the entity that returns the next state, or ``
 now", or another handler to hand over to (a ``Decide`` puts the question to a model). Its allowed
 targets are the states its state has an edge to; anything else it returns is a bug, raised as
 ``TransitionError`` with nothing written. Every row in the log is a move that happened.
+
+An edge is ``(from, to)``, the handler's to take, or ``(from, to, when)``, taken when its condition
+holds. The conditions of a state's edges are tried in list order, before the state's handler.
 """
 
 import logging
@@ -20,7 +23,7 @@ from .backends.base.base import AlreadyStarted, BaseStateBackend, Current, Move,
 from .conf import settings
 from .decide import Brief, Decide, Decision, answer_fields
 from .states import States
-from .handlers import Handler
+from .handlers import Handler, as_handler
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +56,11 @@ class ProgressError(Exception):
 
 @dataclass(frozen=True)
 class Edge:
-    """One pair of the edge list, with a tuple ``from`` expanded."""
+    """One entry of the edge list, with a tuple ``from`` expanded."""
 
     from_state: States
     to_state: States
+    when: Handler | None = None  # the condition it is taken on; None: the state's handler takes it
 
 
 @dataclass(frozen=True)
@@ -66,7 +70,7 @@ class StateInfo:
     kind: str
     description: str
     tags: tuple[str, ...] = ()
-    handler: str | None = None  # what the state's handler is called; None for a final state
+    handler: str | None = None  # what the state's handler is called; None for a state with none
 
 
 @dataclass(frozen=True)
@@ -76,6 +80,7 @@ class Graph:
     name: str
     states: list[StateInfo]
     edges: list[tuple[str, str]]  # (from, to)
+    conditions: list[str | None]  # for each of edges, what its condition is called; None for none
 
 
 class Machine:
@@ -102,7 +107,11 @@ class Machine:
         self.edges = _expand(states, list(edges))
         self.initial = _the_initial_state(states)
         self._targets = _targets_by_state(self.edges)
-        _check_handlers(states)
+        # What a state's handler, and a model it hands over to, may choose: a state only a
+        # condition leads to is never theirs.
+        self._offered = _targets_by_state([edge for edge in self.edges if edge.when is None])
+        self._conditional = _conditional_by_state(self.edges)
+        _check_handlers(states, self._targets, self._offered)
         _check_finals_have_no_edges(self._targets)
         _check_nothing_stuck(states, self._targets)
         _check_all_reachable(states, self.initial, self._targets)
@@ -115,7 +124,8 @@ class Machine:
     # ── Review ──
 
     def graph(self) -> Graph:
-        """The states with their descriptions and handlers, and every edge, in declaration order."""
+        """The states with their descriptions and handlers, and every edge with its condition, in
+        declaration order."""
         return Graph(
             name=self.name,
             states=[
@@ -123,20 +133,33 @@ class Machine:
                 for s in self.states
             ],
             edges=[(e.from_state.value, e.to_state.value) for e in self.edges],
+            conditions=[e.when.label if e.when else None for e in self.edges],
         )
 
-    def handler_of(self, state: States) -> Handler:
-        """The handler the machine runs for an entity in ``state``: the one the state declares.
+    def handler_of(self, state: States) -> Handler | None:
+        """The handler the machine runs for an entity in ``state``: the one the state declares,
+        ``None`` for a state left only on conditions.
 
         A subclass overrides it to put a handler of its own ahead of a state's: it returns one
         that hands over to ``state.handler`` when it has nothing to decide. Every run, ``due``,
-        ``brief``, an answer and ``graph`` read a state's handler here.
+        ``brief``, an answer and ``graph`` read a state's handler here. The conditions of the
+        state's edges are tried before it.
         """
         return state.handler
 
     def _label_of(self, state: States) -> str | None:
-        """What the state's handler is called; ``None`` for a final state, which has none."""
-        return None if state.is_final else self.handler_of(state).label
+        """What the state's handler is called; ``None`` for a state with none."""
+        handler = None if state.is_final else self.handler_of(state)
+        return handler.label if handler else None
+
+    def _deciding(self, state: States) -> Handler:
+        """What decides for an entity in ``state``: its edges' conditions, then its handler."""
+        conditional = self._conditional.get(state)
+        return Conditions(conditional, self.handler_of(state)) if conditional else self.handler_of(state)
+
+    def _offered_from(self, state: States) -> tuple[States, ...]:
+        """The states the handler of ``state`` may choose."""
+        return self._offered.get(state, ())
 
     # ── Reads ──
 
@@ -209,6 +232,9 @@ class Machine:
     def fire(self, entity_id, *, entity=None, answer=None) -> Move | None:
         """Run the handler of the entity's state: the logged move, or ``None`` if it said "not now".
 
+        The conditions of the state's edges are tried first, in list order: the first that holds
+        makes the move, and the handler isn't run.
+
         The entity is locked from the read of its state to the write of the move, so a second
         caller waits and then reads the state this one left. ``entity`` is the entity already in
         hand, given to the handler instead of ``load(id)``: a caller walking its own rows, or one
@@ -219,7 +245,7 @@ class Machine:
         When the state's handler is a function that hands over to a ``Decide``, the function runs
         first and the answer is taken only if it hands over: one that moves the entity itself,
         or says "not now", refuses the answer. Only a handler that only reads (``@check``) is run
-        this way. An answer that is refused, or that the schema or the state's edges don't
+        this way. A condition that holds refuses the answer too. An answer that is refused, or that the schema or the state's edges don't
         allow, raises ``TransitionError`` with the reason, and nothing is written. A
         ``Decide``'s ``effect`` runs with the decision either way, before the move is written.
         """
@@ -240,7 +266,7 @@ class Machine:
         current = self.backend.current(self.name, str(entity_id))
         state = self._unfinished_state(entity_id, current)
         decide, entity = self._decide_for(current, state, entity)
-        return decide.brief(self._entity(current, entity), state, self._targets[state])
+        return decide.brief(self._entity(current, entity), state, self._offered_from(state))
 
     def progress(self, entity_id) -> list[Move]:
         """Move one entity until it rests; returns the moves made, oldest first.
@@ -306,7 +332,8 @@ class Machine:
         """The unfinished entities their state's handler could move now; nothing is moved or written.
 
         For a scheduler deciding whether a run is worth starting. Each entity is tried as
-        ``progress_all`` would try it, but read without its lock, since nothing is written: a
+        ``progress_all`` would try it, but read without its lock, since nothing is written: the
+        conditions of its state's edges run, since they only read, and then its handler. A
         handler that only reads (a ``@check`` function) runs and says whether it would move the
         entity; any other handler (an outside effect, a ``Decide``) can't be tried without its
         effect, so an entity is due when its state's handler is one, or hands over to one. With
@@ -347,10 +374,10 @@ class Machine:
         a move made meanwhile is seen by the next call, and ``fire`` reads the state again
         under the lock.
         """
-        handler, entity = self.handler_of(state), None
+        handler, entity = self._deciding(state), None
         while handler.reads_only:
             entity = self._entity(current, entity)
-            result = handler.run(entity, self._targets[state])
+            result = handler.run(entity, self._offered_from(state))
             if not isinstance(result, Handler):
                 return result is not None
             handler = result
@@ -366,7 +393,7 @@ class Machine:
 
     def _try(self, current: Current, state: States, entity) -> Move | None:
         """Run the state's handler and each handler it hands over to; write the move the last one decides."""
-        handler, targets = self.handler_of(state), self._targets[state]
+        handler, targets = self._deciding(state), self._offered_from(state)
         result = handler.run(entity, targets)
         while isinstance(result, Handler):
             handler = result
@@ -379,7 +406,7 @@ class Machine:
         """Apply an answer given in the model's place; raise with the reason if it can't be."""
         decide, entity = self._decide_for(current, state, entity)
         try:
-            decision = decide.parse(answer_fields(answer), self._targets[state])
+            decision = decide.parse(answer_fields(answer), self._offered_from(state))
         except ValueError as error:
             raise TransitionError(f"the answer for {state.value} doesn't validate: {error}") from None
         if decide.effect is not None:
@@ -392,14 +419,14 @@ class Machine:
         It is the state's handler, or the one that handler hands over to. A handler is run to find out
         only if it only reads; one that settles the move itself leaves nothing to decide.
         """
-        handler, subject = self.handler_of(state), f"{self.name}:{current.entity}"
+        handler, subject = self._deciding(state), f"{self.name}:{current.entity}"
         while not isinstance(handler, Decide):
             if not handler.reads_only:
                 raise TransitionError(
                     f"{state.value}'s handler is code that doesn't only read: no model decides {subject} there"
                 )
             entity = self._entity(current, entity)
-            result = handler.run(entity, self._targets[state])
+            result = handler.run(entity, self._offered_from(state))
             if result is None:
                 raise TransitionError(f'{state.value}\'s handler says "not now" for {subject}: there is nothing to decide')
             if not isinstance(result, Handler):
@@ -474,23 +501,89 @@ class Machine:
         return state
 
 
+# ── Conditions ──
+
+
+class Conditions(Handler):
+    """The conditions of a state's edges, tried in list order ahead of the state's own handler.
+
+    It hands over to the first that holds, and to the state's handler when none does; a state
+    with no handler is then "not now".
+    """
+
+    reads_only = True
+
+    def __init__(self, edges: tuple[Edge, ...], handler: Handler | None):
+        self.edges = edges
+        self.handler = handler
+
+    def run(self, entity, targets: tuple):
+        for edge in self.edges:
+            found = edge.when.run(entity, (edge.to_state,))
+            if found:
+                return Taken(edge, found)
+        return self.handler
+
+
+class Taken(Handler):
+    """An edge whose condition held: its move, logged as the condition decided it, with the
+    condition's ``effect``."""
+
+    reads_only = True
+
+    def __init__(self, edge: Edge, found):
+        self.edge = edge
+        self.found = found
+        self.effect = edge.when.effect
+
+    @property
+    def decided_by(self) -> str:
+        return self.edge.when.decided_by
+
+    def run(self, entity, targets: tuple):
+        """The edge's target for ``True``, or the ``Decision`` the condition returned."""
+        target = self.edge.to_state
+        if self.found is True:
+            return target
+        if isinstance(self.found, Decision) and self.found.to == target:
+            return self.found
+        raise TransitionError(
+            f"the condition {self.edge.when.label} of {self.edge.from_state.value} -> {target.value} returned "
+            f"{self.found!r}: a condition returns True, a Decision whose `to` is {target.value}, or nothing"
+        )
+
+
 # ── Build-time checks ──
 
 
-def _expand(states: type[States], pairs: list) -> list[Edge]:
+def _expand(states: type[States], entries: list) -> list[Edge]:
     edges = []
-    for index, pair in enumerate(pairs):
-        if not (isinstance(pair, tuple) and len(pair) == 2):
-            raise MachineError(f"edge {index} is {pair!r}: an edge is a (from, to) tuple")
-        sources, target = pair
+    for index, entry in enumerate(entries):
+        if not (isinstance(entry, tuple) and len(entry) in (2, 3)):
+            raise MachineError(f"edge {index} is {entry!r}: an edge is a (from, to) or a (from, to, when) tuple")
+        sources, target = entry[:2]
+        when = _condition(index, entry[2]) if len(entry) == 3 else None
         sources = sources if isinstance(sources, tuple) else (sources,)
         if not sources:
             raise MachineError(f"edge {index} has an empty from tuple")
         for state in (*sources, target):
             if not isinstance(state, states):
                 raise MachineError(f"edge {index}: {state!r} is not a state of {states.__name__}")
-        edges.extend(Edge(source, target) for source in sources)
+        edges.extend(Edge(source, target, when) for source in sources)
     return edges
+
+
+def _condition(index: int, when) -> Handler:
+    """An edge's ``when`` as a handler. A function is taken to only read; a ``Handler`` says so."""
+    try:
+        condition = as_handler(when)
+    except TypeError:
+        condition = None
+    if condition is None:
+        raise MachineError(f"edge {index}: its condition is {when!r}, not a function of the entity or a Handler")
+    if condition is when and not condition.reads_only:
+        raise MachineError(f"edge {index}: the condition {condition.label} doesn't only read (reads_only)")
+    return condition
 
 
 def _the_initial_state(states: type[States]) -> States:
@@ -511,11 +604,25 @@ def _targets_by_state(edges: list[Edge]) -> dict[States, tuple[States, ...]]:
     return {state: tuple(leads_to) for state, leads_to in targets.items()}
 
 
-def _check_handlers(states: type[States]):
+def _conditional_by_state(edges: list[Edge]) -> dict[States, tuple[Edge, ...]]:
+    """For each state with a condition on an edge out, those edges, in list order."""
+    conditional: dict[States, list[Edge]] = {}
+    for edge in edges:
+        if edge.when is not None:
+            conditional.setdefault(edge.from_state, []).append(edge)
+    return {state: tuple(leaving) for state, leaving in conditional.items()}
+
+
+def _check_handlers(states: type[States], targets: dict, offered: dict):
+    """A handler on every state with an edge for it to take, and none on the others: a final
+    state, or one whose every edge has a condition."""
     for state in states:
         if state.is_final and state.handler is not None:
             raise MachineError(f"{state.name} is a FinalState but has a handler")
-        if not state.is_final and state.handler is None:
+        only_conditions = state in targets and state not in offered
+        if only_conditions and state.handler is not None:
+            raise MachineError(f"{state.name} has a handler, but every edge leaving it has a condition")
+        if not state.is_final and state.handler is None and not only_conditions:
             raise MachineError(f"{state.name} has no handler; give it one with handler= or make it a FinalState")
 
 

@@ -112,7 +112,7 @@ In production, swap `locmem` for the Django or SQLAlchemy backend (see
 | **Entity** | One thing moving through the machine: an order, a ticket. It lives in your tables; the machine knows it by id |
 | **State** | A member of a `States` class. Its description is its definition, and it names its handler. Exactly one `InitialState`; a `FinalState` has no handler and nothing leaves it |
 | **Handler** | A function of the entity (or a `Handler` object, such as a `Decide`). Returns the next state, `None` to leave the entity for now, or another handler to pass the decision to |
-| **Edges** | A list of `(from, to)` pairs. A handler may only return the states its state has an edge to |
+| **Edges** | A list of `(from, to)` tuples. A handler may only return the states its state has an edge to. With a condition, `(from, to, when)`, an edge is taken when the condition holds, before the handler runs |
 | **Machine** | `Machine(States, edges, load=, backend=)`. Checks the declaration, then starts and moves entities |
 | **Move** | One log row: `from_state`, `to_state`, `decided_by`, `at`, and the model's `decision` if one decided |
 | **Backend** | Where state and the log are kept: in memory, a Django project's database, or any database SQLAlchemy reaches |
@@ -168,14 +168,47 @@ An edge's `from` may be a tuple, as shorthand for one edge from each:
 `Order` is a real `str` enum (`Order.paid == "paid"`), so it can be used as a Pydantic type or a
 database value.
 
+### Conditions on edges
+
+Both handlers above begin with the same question. An edge can ask it instead, with a condition as
+its third item:
+
+```python
+def cancel_requested(order):
+    return order.cancel_requested
+
+def delivered(order):
+    return order.carrier_status == "delivered"
+
+EDGES = [
+    ((Order.pending, Order.paid), Order.cancelled, cancel_requested),
+    (Order.pending, Order.paid),
+    (Order.paid,    Order.shipped),
+    (Order.shipped, Order.delivered, delivered),
+]
+```
+
+- **Conditions come first, in list order.** The first that holds makes the move. The state's
+  handler runs only when none does.
+- **A condition only reads.** It returns `True` to take its edge, or a `Decision` whose `to` is the
+  edge's target, to log more with the move; anything falsy leaves the edge. `due()` runs it, so it
+  needs no `@check`.
+- **A model is never offered a state only a condition leads to.** List the same pair again without
+  a condition if it may choose it too.
+- **A state whose every edge has a condition has no handler**: `shipped` above is
+  `State("Handed to the carrier")`.
+- **A `Handler` object can be a condition**, if it has `reads_only = True`. Its `decided_by` is
+  logged and its `effect` runs with the move.
+
 `Machine(...)` refuses a declaration that can't work, with a `MachineError` naming the state or
 edge:
 
 - not exactly one `InitialState`;
 - a state that can't be reached from the initial one;
-- a state that isn't final but has no handler, or no edge out;
-- a `FinalState` with a handler, or an edge leaving it;
-- an edge to a state of another machine.
+- a state that isn't final and has no edge out, or has an edge without a condition and no handler;
+- a handler on a `FinalState`, or on a state whose every edge has a condition;
+- an edge leaving a `FinalState`, or to a state of another machine;
+- a condition that isn't a function or a `Handler` that only reads.
 
 ## Moving entities
 
@@ -200,7 +233,7 @@ There are three ways to move an entity:
 | `orders.state_of(42)` | the entity's current state |
 | `orders.in_state(Order.paid)` | the ids of the entities in a state |
 | `orders.history(42)` | every move logged for the entity |
-| `orders.graph()` | the states, their handlers and the edges as data, for review |
+| `orders.graph()` | the states, their handlers, the edges and their conditions as data, for review |
 | `orders.on_move(listener)` | calls `listener(move)` after every move, once it's committed |
 
 ### What is guaranteed
@@ -321,9 +354,9 @@ class Order(States):
 
 - **The move is logged under whoever decided it**: `code` when the function returned the state,
   `llm:<model>` when the model did.
-- **The model is offered every state `paid` has an edge to**, `shipped` included. Use the
-  description to tell it which states only a fact leads to: "Handed to the carrier; set when a
-  tracking number arrives".
+- **The model is offered every state `paid` has an edge to**, `shipped` included. To keep a state
+  that only a fact leads to from it, put the fact on the edge, as a
+  [condition](#conditions-on-edges).
 - **A function can pass the decision to any handler**, not only a `Decide`: an object of your
   own `Handler` subclass, with a `run(entity, targets)` that returns what a function would.
 
@@ -466,7 +499,7 @@ code can, and nothing more. Each command calls one of the methods above.
 
 | Command | Calls |
 |---|---|
-| `agfsm show [--mermaid]` | `orders.graph()`: the states with their handlers and descriptions, then the edges |
+| `agfsm show [--mermaid]` | `orders.graph()`: the states with their handlers and descriptions, then the edges with their conditions |
 | `agfsm start order:42` | `orders.start(42)` |
 | `agfsm list paid` | `orders.in_state(Order.paid)` |
 | `agfsm due [--tag warehouse]` | `orders.due()`, or `orders.due("warehouse")` |

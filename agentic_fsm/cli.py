@@ -249,8 +249,13 @@ def _moves_result(moves: list[Move]) -> Result:
 
 def _graph_text(graph: Graph) -> str:
     states = _columns([(s.value, s.kind, s.handler or "-", _described(s)) for s in graph.states])
-    edges = _columns([("from", "to"), *graph.edges])
+    edges = _columns([("from", "to", "when"), *((*edge, when or "-") for edge, when in _conditioned(graph))])
     return f"{graph.name}\n\n{states}\n\n{edges}"
+
+
+def _conditioned(graph: Graph):
+    """Each edge of the graph with its condition's name."""
+    return zip(graph.edges, graph.conditions, strict=True)
 
 
 def _described(state) -> str:
@@ -259,11 +264,15 @@ def _described(state) -> str:
 
 
 def mermaid(graph: Graph) -> str:
-    """The machine as a Mermaid state diagram, each state labelled with its description."""
+    """The machine as a Mermaid state diagram, each state labelled with its description and each
+    edge with its condition."""
     lines = ["stateDiagram-v2"]
     lines += [f"    {s.value} : {s.description}" for s in graph.states]
     lines += [f"    [*] --> {s.value}" for s in graph.states if s.kind == "initial"]
-    lines += [f"    {source} --> {target}" for source, target in graph.edges]
+    lines += [
+        f"    {source} --> {target}" + (f" : {when}" if when else "")
+        for (source, target), when in _conditioned(graph)
+    ]
     lines += [f"    {s.value} --> [*]" for s in graph.states if s.kind == "final"]
     return "\n".join(lines)
 
