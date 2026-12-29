@@ -37,6 +37,20 @@ class AlreadyStarted(Exception):
     """``start`` was called on an entity that already has a state."""
 
 
+class AlreadyMoved(Exception):
+    """The entity left the move's ``from_state`` while its handler ran, so nothing was written.
+
+    Only where ``lock`` doesn't hold a second caller back, as on SQLite, or when a handler moves
+    its own entity.
+    """
+
+    def __init__(self, move: Move):
+        super().__init__(
+            f"{move.machine}:{move.entity} left {move.from_state} while its handler ran: "
+            f"the move to {move.to_state} isn't written"
+        )
+
+
 def utc_now() -> datetime:
     """The time a move is logged at."""
     return datetime.now(UTC)
@@ -58,7 +72,10 @@ class BaseStateBackend:
         raise NotImplementedError("subclasses of BaseStateBackend must override lock()")
 
     def move(self, move: Move) -> Move:
-        """Rewrite the entity's current state and log ``move``; called inside ``lock``."""
+        """Rewrite the entity's current state and log ``move``; called inside ``lock``.
+
+        Raise ``AlreadyMoved``, writing nothing, if the entity is no longer in the move's
+        ``from_state``. The check and the write are one statement, so it holds with no row lock."""
         raise NotImplementedError("subclasses of BaseStateBackend must override move()")
 
     def on_commit(self, callback: Callable[[], None]) -> None:

@@ -7,6 +7,16 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres: # the row lock is only tested where there is one
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: pg
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      AGENTIC_FSM_TEST_POSTGRES_URL: postgresql+psycopg://postgres:pg@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
 
@@ -34,6 +44,8 @@ jobs:
     environment: pypi
     permissions:
       id-token: write # PyPI trusted publishing
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,3 +73,28 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           skip-existing: true # a re-run of an already-published commit is a no-op
+
+  # The same version as a GitHub release, its notes the commit subjects since the last tag.
+  github-release:
+    needs: publish-pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the notes are read from the commits since the last tag
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.publish-pypi.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already released"
+            exit 0
+          fi
+          previous=$(git describe --tags --abbrev=0 HEAD^)
+          git log --format='- %s' "${previous}..HEAD" > notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md

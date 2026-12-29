@@ -1,4 +1,4 @@
-![AgenticFSM Logo](docs/logo.png)
+![AgenticFSM Logo](https://raw.githubusercontent.com/eracle/AgenticFSM/main/docs/logo.png)
 
 # AgenticFSM
 
@@ -32,24 +32,22 @@ AgenticFSM puts all of it in one declaration:
 
 The library keeps the state and the log. Your entity stays in your own tables.
 
-Here is the machine used throughout this page, drawn by `agfsm show --mermaid`:
+Here is the machine used throughout this page (`agfsm show --mermaid` prints yours as a Mermaid
+diagram):
 
-```mermaid
-stateDiagram-v2
-    pending : Placed, not paid yet
-    paid : Payment cleared, waiting to ship
-    shipped : Handed to the carrier
-    delivered : The carrier delivered it
-    cancelled : Cancelled before it shipped
-    [*] --> pending
-    pending --> paid
-    pending --> cancelled
-    paid --> shipped
-    paid --> cancelled
-    shipped --> delivered
-    delivered --> [*]
-    cancelled --> [*]
-```
+![The order machine: pending leads to paid or cancelled, paid to shipped or cancelled, shipped to delivered](https://raw.githubusercontent.com/eracle/AgenticFSM/main/docs/order.png)
+
+## Compared with other libraries
+
+| If you need | Look at | How AgenticFSM differs |
+|---|---|---|
+| A state machine for objects in memory, moved by calling events, with nested or parallel states | [transitions](https://github.com/pytransitions/transitions), [python-statemachine](https://github.com/fgmacedo/python-statemachine) | It has flat states only. It keeps each entity's state and log in your database, and the state's handler decides the move, so there are no events to call |
+| A guarded state field on a Django model | [django-fsm-2](https://github.com/django-commons/django-fsm-2), with [django-fsm-log](https://github.com/django-commons/django-fsm-log) for a log | You don't call a method per transition: `progress_all()` moves every row that can move. A model can be the one deciding. Django is optional |
+| An agent or a graph of model calls, run from start to end, with pauses | [LangGraph](https://github.com/langchain-ai/langgraph), [Pydantic AI](https://ai.pydantic.dev)'s graphs | It has no runs to resume, only rows that each sit in a state until something moves them. A model decides one move at a time, among the states you allow |
+| Long workflows written as code that survive a crash and resume at the step they reached | [Temporal](https://github.com/temporalio/sdk-python), [DBOS](https://github.com/dbos-inc/dbos-transact-py) | It is a library with two tables, called from your own scheduler. It doesn't retry or resume the inside of a handler: a handler that dies is run again from its start |
+
+It fits when you have many rows, each waiting days for something to happen, and you want one place
+that says which moves are allowed and a log of who made them.
 
 ## Quick start
 
@@ -247,6 +245,10 @@ There are three ways to move an entity:
   reads the state to the moment it writes the move. A second caller waits, then sees the state
   the first one left. With the Django and SQLAlchemy backends, what the handler itself writes
   to the database commits together with the move.
+- **On SQLite, run one worker.** SQLite has no row lock, so two callers firing the same entity at
+  once can both run its handler. Only one move is written: the other caller gets an exception
+  (`AlreadyMoved`, or SQLite's "database is locked"). An email the handler sent has still gone
+  twice. For workers in parallel, use Postgres or another database with `SELECT ... FOR UPDATE`.
 - **A handler with an outside effect should be safe to run twice.** If it sends an email and the
   process dies before the move commits, the next call runs it again.
 - **`progress` can't loop forever.** It reloads the entity and commits after each move, and

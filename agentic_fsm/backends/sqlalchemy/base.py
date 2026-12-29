@@ -10,7 +10,8 @@ where they don't exist yet.
 UPDATE``. A handler that writes through ``connection()`` writes in that transaction, so its rows
 commit with the move and roll back with it. A lock taken inside another (a handler that fires a
 second entity) shares the outer transaction through a savepoint. SQLite has no row lock and
-ignores ``FOR UPDATE``; there the transaction holds the database once it writes.
+ignores ``FOR UPDATE``: two callers may run the same entity's handler there, and ``move`` refuses
+the second one's write.
 """
 
 from collections.abc import Callable
@@ -22,7 +23,7 @@ from sqlalchemy import Connection, Engine, create_engine, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ...conf import ENV_PREFIX, settings
-from ..base.base import AlreadyStarted, BaseStateBackend, Current, Move, utc_now
+from ..base.base import AlreadyMoved, AlreadyStarted, BaseStateBackend, Current, Move, utc_now
 from .tables import current_state, log_entry, metadata
 
 LOG_FIELDS = ("machine", "entity", "from_state", "to_state", "decided_by", "at", "decision")
@@ -90,11 +91,17 @@ class StateBackend(BaseStateBackend):
 
     def move(self, move):
         connection = self.connection()
-        connection.execute(
+        written = connection.execute(
             update(current_state)
-            .where(current_state.c.machine == move.machine, current_state.c.entity == move.entity)
+            .where(
+                current_state.c.machine == move.machine,
+                current_state.c.entity == move.entity,
+                current_state.c.state == move.from_state,
+            )
             .values(state=move.to_state, updated_at=move.at)
         )
+        if not written.rowcount:
+            raise AlreadyMoved(move)
         _append(connection, move)
         return move
 

@@ -4,7 +4,7 @@ Postgres when ``AGENTIC_FSM_TEST_POSTGRES_URL`` names one to test against."""
 
 import os
 from datetime import UTC, datetime
-from threading import Event, Thread
+from threading import Barrier, Event, Thread
 
 import pytest
 from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, insert, select
@@ -222,6 +222,39 @@ def test_an_engine_function_is_called_once_on_first_use(tmp_path):
 
     assert orders.state_of(1) is Order.pending
     assert calls == [1]
+
+
+# ── Two callers on SQLite, which has no row lock ──
+
+
+def test_two_fires_at_once_on_sqlite_write_one_move(tmp_path, table):
+    """Both callers run pending's handler; the second to write is refused."""
+    backend = StateBackend(create_engine(f"sqlite:///{tmp_path / 'orders.db'}"))
+    backend.create_tables()
+    both_running = Barrier(2, timeout=5)
+    outcomes = []
+
+    def pending(order):
+        both_running.wait()
+        return orders.states.paid
+
+    def fire():
+        try:
+            outcomes.append(type(orders.fire(1)))
+        except Exception as error:
+            outcomes.append(type(error))
+
+    orders = order_machine(backend, table, pending=pending)
+    table["1"] = new_order()
+    orders.start(1)
+    callers = [Thread(target=fire) for _ in range(2)]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join(timeout=10)
+
+    assert sorted(outcome.__name__ for outcome in outcomes) == ["AlreadyMoved", "Move"]
+    assert [(m.from_state, m.to_state) for m in orders.history(1)] == [(None, "pending"), ("pending", "paid")]
 
 
 # ── The row lock, on Postgres ──

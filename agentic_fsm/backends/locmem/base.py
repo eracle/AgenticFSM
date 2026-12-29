@@ -4,7 +4,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from threading import Lock, RLock, local
 
-from ..base.base import AlreadyStarted, BaseStateBackend, Current, Move, utc_now
+from ..base.base import AlreadyMoved, AlreadyStarted, BaseStateBackend, Current, Move, utc_now
 
 
 class StateBackend(BaseStateBackend):
@@ -44,6 +44,8 @@ class StateBackend(BaseStateBackend):
 
     def move(self, move):
         with self._lock:
+            if self._current.get((move.machine, move.entity)) != Current(move.entity, move.from_state):
+                raise AlreadyMoved(move)
             self._current[move.machine, move.entity] = Current(move.entity, move.to_state)
             self._log.append(move)
         return move

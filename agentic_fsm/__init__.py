@@ -1,7 +1,7 @@
 """Entity lifecycles declared once and advanced the same way by code, a model or an agent."""
 
 from .backends import get_backend
-from .backends.base.base import AlreadyStarted, BaseStateBackend, Move
+from .backends.base.base import AlreadyMoved, AlreadyStarted, BaseStateBackend, Move
 from .conf import settings
 from .decide import Brief, Decide, Decision
 from .machine import (
@@ -16,6 +16,7 @@ from .states import FinalState, InitialState, State, States
 from .handlers import Handler, check, is_check
 
 __all__ = [
+    "AlreadyMoved",
     "AlreadyStarted",
     "BaseStateBackend",
     "Brief",

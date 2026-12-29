@@ -18,7 +18,7 @@ from datetime import datetime
 from importlib import import_module
 from importlib.util import find_spec
 
-from .backends.base.base import AlreadyStarted, Move
+from .backends.base.base import AlreadyMoved, AlreadyStarted, Move
 from .conf import ENV_PREFIX, settings
 from .machine import Graph, Machine, MachineError, ProgressError, TransitionError
 
@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         machine = load_machine(args.machine or settings.MACHINE)
         result = args.command(machine, args)
-    except (CommandError, ValueError, TransitionError, AlreadyStarted, LookupError) as error:
+    except (CommandError, ValueError, TransitionError, AlreadyStarted, AlreadyMoved, LookupError) as error:
         print(f"agfsm: {error}", file=sys.stderr)
         return EXIT_ERROR
     print(json.dumps(result.data, default=_json_default, indent=2) if args.json else result.text)

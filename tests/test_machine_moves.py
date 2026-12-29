@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from agentic_fsm import (
+    AlreadyMoved,
     AlreadyStarted,
     Decide,
     Decision,
@@ -99,6 +100,26 @@ def test_a_handler_checks_in_the_order_its_body_is_written(orders, table):
     orders.start(1)
 
     assert orders.fire(1).to_state == "cancelled"
+
+
+def test_a_move_from_a_state_the_entity_has_left_writes_nothing(backend, table):
+    """The handler's own nested fire moves the order first, so its result comes too late."""
+
+    def pending(order):
+        if not order.payment_cleared:
+            order.payment_cleared = True
+            orders.fire(1)
+            return orders.states.cancelled
+        return orders.states.paid
+
+    orders = order_machine(backend, table, pending=pending)
+    table["1"] = new_order()
+    orders.start(1)
+
+    with pytest.raises(AlreadyMoved, match="order:1 left pending"):
+        orders.fire(1)
+
+    assert "cancelled" not in [m.to_state for m in orders.history(1)]
 
 
 def test_fire_refuses_an_entity_that_has_not_started(orders, table):

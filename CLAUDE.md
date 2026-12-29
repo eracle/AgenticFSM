@@ -8,7 +8,11 @@
 - **Every green push to `main` is a release.** `.github/workflows/deploy.yml` runs the tests, then
   derives the version from the commit count since the tag `v<base>.0` (cut on the commit that
   bumps the base and pushed before it, so that commit releases `<base>.0`) and publishes to PyPI via trusted publishing
-  (environment `pypi`). `needs: test` is the whole gate.
+  (environment `pypi`). `needs: test` is the whole gate. It then makes the GitHub release of that
+  version, its notes the commit subjects since the last tag.
+- **The README is also the PyPI page**: images by full URL, no Mermaid block. Its diagram is
+  `docs/order.png`, rendered from `docs/order.mmd` with
+  `docker run --rm -u $(id -u) -v "$PWD/docs:/data" minlag/mermaid-cli -i order.mmd -o order.png -s 2 -b white`.
 - **No memory**: never use the auto-memory system.
 - **No roadmap here.** Work is tracked in `openoutreach-docs/roadmap/AgenticFSM/`. The design,
   the milestones and what was weighed and not taken are in
@@ -118,6 +122,9 @@ answer; one that doesn't raises `TransitionError` untried, and so does one that 
 `progress_all`) runs inside the backend's `lock(machine, entity)`: it reads the current state,
 runs the handler and writes the move there, so a second caller waits and reads the state the first
 left. A handler that raises undoes the move and, on the Django backend, the handler's own writes.
+SQLite has no row lock, so `move` also checks: its update names `from_state`, and when no row
+matches it raises `AlreadyMoved` and writes nothing. The handler may still have run twice there,
+which is why the README says one worker on SQLite.
 
 ## Decide
 
