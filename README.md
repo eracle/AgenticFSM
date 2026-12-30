@@ -2,14 +2,44 @@
 
 # AgenticFSM
 
-State machines for things that take days: orders, tickets, applications. You declare the states
-an entity can be in and the moves allowed between them. Each state has one **handler**, the code
-(or the model) that decides where the entity goes next. The library checks every move against
-your list and logs it.
+**Python state machines for database rows, where code, an LLM or a coding agent decides each move.**
+
+For things that take days: orders, tickets, applications. You declare the states a row can be in
+and the moves allowed between them. Each state has one **handler**, the code or the model that
+decides where the row goes next. A model can only pick a move you allowed. Every move is logged
+with who made it, and a model's with its whole answer.
 
 ```bash
 pip install agentic-fsm
 ```
+
+```python
+class Order(States):
+    pending   = InitialState("Placed, not paid yet", handler=await_payment)       # a function
+    paid      = State("Payment cleared, waiting to ship", handler=read_message)   # a model
+    support   = State("The customer wrote anything else; a person replies", handler=await_reply)
+    shipped   = FinalState("Handed to the carrier")
+    cancelled = FinalState("The customer asked to cancel")
+
+orders = Machine(Order, [
+    (Order.pending, Order.paid),
+    (Order.paid,    Order.shipped, has_tracking),   # a fact: the model is never offered it
+    (Order.paid,    Order.cancelled),               # the model picks between these two
+    (Order.paid,    Order.support),
+    (Order.support, Order.paid),
+], load=get_order, backend="agentic_fsm.backends.django")
+
+orders.progress_all()    # from cron, Celery, Dagster: moves every order that can move
+```
+
+It works with Django, with any database SQLAlchemy reaches, or in memory, and with any model
+[Pydantic AI](https://ai.pydantic.dev) supports. The [quick start](#quick-start) runs with no
+database and no API key.
+
+**Guides:**
+[replace a Django status field](https://github.com/eracle/AgenticFSM/blob/main/docs/django-status-field.md) ·
+[let an LLM change a status, with a person or an agent able to answer](https://github.com/eracle/AgenticFSM/blob/main/docs/llm-decisions.md) ·
+[run it from cron, Celery or Dagster](https://github.com/eracle/AgenticFSM/blob/main/docs/scheduled-runs.md)
 
 ## Why
 
@@ -32,7 +62,7 @@ AgenticFSM puts all of it in one declaration:
 
 The library keeps the state and the log. Your entity stays in your own tables.
 
-Here is the machine used throughout this page (`agfsm show --mermaid` prints yours as a Mermaid
+Here is the machine most of this page uses (`agfsm show --mermaid` prints yours as a Mermaid
 diagram):
 
 ![The order machine: pending leads to paid or cancelled, paid to shipped or cancelled, shipped to delivered](https://raw.githubusercontent.com/eracle/AgenticFSM/main/docs/order.png)
@@ -51,16 +81,18 @@ that says which moves are allowed and a log of who made them.
 
 ## Quick start
 
-A complete, runnable machine, with its state kept in memory:
+A complete machine you can paste and run, with its state kept in memory. It needs no API key:
+where the model would decide, this script answers in its place.
 
 ```python
 from dataclasses import dataclass
-from agentic_fsm import Machine, States, InitialState, State, FinalState
+from agentic_fsm import Decide, Decision, FinalState, InitialState, Machine, State, States
 
 @dataclass
 class OrderRow:
     paid: bool = False
     tracking_number: str | None = None
+    message: str | None = None         # what the customer wrote, until someone replies
 
 ORDERS = {"42": OrderRow()}            # your own table; ids reach you as strings (see below)
 
@@ -70,22 +102,43 @@ ORDERS = {"42": OrderRow()}            # your own table; ids reach you as string
 def await_payment(order):
     return Order.paid if order.paid else None
 
-def pack(order):
-    return Order.shipped if order.tracking_number else None
+def await_reply(order):
+    return None if order.message else Order.paid
+
+# A condition on an edge: when it holds, the edge is taken before the handler runs.
+def has_tracking(order):
+    return order.tracking_number is not None
+
+# A handler a model decides. No message, no model call: the order stays where it is.
+class MessageRead(Decision):
+    reason: str                        # logged with the move
+
+def message_prompt(order):
+    return order.message and f"Where does this message put the order?\n{order.message}"
+
+read_message = Decide(prompt=message_prompt, schema=MessageRead)
 
 
 # States are declared like Django model fields: a description, and the state's handler.
 class Order(States):
-    pending = InitialState("Placed, not paid yet", handler=await_payment)
-    paid    = State("Payment cleared, waiting to ship", handler=pack)
-    shipped = FinalState("Handed to the carrier")
+    pending   = InitialState("Placed, not paid yet", handler=await_payment)
+    paid      = State("Payment cleared, waiting to ship", handler=read_message)
+    support   = State("The customer wrote anything else; a person replies", handler=await_reply)
+    shipped   = FinalState("Handed to the carrier")
+    cancelled = FinalState("The customer asked to cancel")
 
 
 orders = Machine(
     Order,
-    [(Order.pending, Order.paid), (Order.paid, Order.shipped)],   # the allowed moves
-    load=ORDERS.get,                                              # id -> your entity
-    backend="agentic_fsm.backends.locmem",                        # where state is kept
+    [                                                 # the allowed moves
+        (Order.pending, Order.paid),
+        (Order.paid,    Order.shipped, has_tracking),
+        (Order.paid,    Order.cancelled),
+        (Order.paid,    Order.support),
+        (Order.support, Order.paid),
+    ],
+    load=ORDERS.get,                                  # id -> your entity
+    backend="agentic_fsm.backends.locmem",            # where state is kept
 )
 
 orders.start(42)
@@ -94,11 +147,28 @@ orders.fire(42)                        # None: not paid, so it stays in pending
 ORDERS["42"].paid = True
 orders.fire(42)                        # Move(from_state='pending', to_state='paid', decided_by='code', ...)
 
-ORDERS["42"].tracking_number = "1Z999"
-orders.progress(42)                    # keeps moving it until no handler moves it further
-orders.state_of(42)                    # Order.shipped
-orders.history(42)                     # start, pending -> paid, paid -> shipped
+ORDERS["42"].message = "I picked the wrong size, please cancel."
+brief = orders.brief(42)               # what the model would be given
+brief.choices                          # cancelled and support, each with its description
+
+orders.fire(42, answer={"to": "cancelled", "reason": "They asked to cancel"})
+orders.state_of(42)                    # Order.cancelled
+
+for move in orders.history(42):
+    print(move.from_state, "->", move.to_state, "by", move.decided_by, move.decision or "")
 ```
+
+It prints the log:
+
+```
+None -> pending by code
+pending -> paid by code
+paid -> cancelled by agent {'to': 'cancelled', 'reason': 'They asked to cancel'}
+```
+
+To let the model decide instead, set `ANTHROPIC_API_KEY` and call `orders.fire(42)` with no
+answer: the move is then logged as decided by `llm:anthropic:claude-haiku-5-5`. For another
+provider, see [Letting a model decide](#letting-a-model-decide).
 
 In production, swap `locmem` for the Django or SQLAlchemy backend (see
 [State backends](#state-backends)) and call `orders.progress_all()` from a scheduler.
@@ -306,7 +376,9 @@ class Order(States):
   so the prompt never has to explain what a state means.
 - **A prompt function that returns nothing leaves the entity where it is.** No call is made.
 - **The whole `Decision` is logged** with the move, and the move's `decided_by` is
-  `llm:<model>`. The model is the `DECIDE_MODEL` setting (Claude Haiku by default).
+  `llm:<model>`. The model is the `DECIDE_MODEL` setting (Claude Haiku by default). Any model
+  Pydantic AI supports will do: set its name, as `<provider>:<model>`, and install that provider's
+  extra, such as `pip install "pydantic-ai-slim[openai]"`.
 
 For tools, another model, retries or output validators, declare a
 [Pydantic AI](https://ai.pydantic.dev) `Agent` and pass it as `agent=` in place of `schema=`.

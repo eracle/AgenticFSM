@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agentic-fsm"
 version = "1.1.0"
-description = "Entity lifecycles declared once and advanced the same way by code, a model or an agent."
+description = "Python state machines for database rows, where code, an LLM or a coding agent decides each move. Django and SQLAlchemy."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
@@ -13,12 +13,17 @@ license-files = ["LICENCE.md"]
 authors = [{ name = "OpenOutreach", email = "hello@openoutreach.app" }]
 keywords = [
     "state-machine",
+    "finite-state-machine",
     "fsm",
     "workflow",
+    "ai-agents",
     "agents",
     "llm",
+    "human-in-the-loop",
+    "audit-log",
+    "pydantic-ai",
     "django",
-    "open-source",
+    "sqlalchemy",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -29,6 +34,13 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Framework :: Django",
+    "Framework :: Django :: 6.1",
+    "Framework :: Pydantic",
+    "Framework :: Pydantic :: 2",
+    "Operating System :: OS Independent",
+    "Topic :: Database",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 
 dependencies = [
@@ -54,6 +66,8 @@ dev = [
 ]
 
 [project.urls]
+Documentation = "https://github.com/eracle/AgenticFSM#readme"
+Changelog = "https://github.com/eracle/AgenticFSM/releases"
 Source = "https://github.com/eracle/AgenticFSM"
 Issues = "https://github.com/eracle/AgenticFSM/issues"
 

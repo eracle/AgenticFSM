@@ -13,6 +13,10 @@
 - **The README is also the PyPI page**: images by full URL, no Mermaid block. Its diagram is
   `docs/order.png`, rendered from `docs/order.mmd` with
   `docker run --rm -u $(id -u) -v "$PWD/docs:/data" minlag/mermaid-cli -i order.mmd -o order.png -s 2 -b white`.
+- **The docs** are the README, which is the reference, and a guide per question people search for
+  in `docs/*.md`, linked from the README's top by full URL. `tests/test_docs.py` runs the README's
+  quick start and compares what it prints; the guides' snippets are not run, so check them by
+  hand when the interface changes.
 - **No memory**: never use the auto-memory system.
 - **No roadmap here.** Work is tracked in `openoutreach-docs/roadmap/AgenticFSM/`. The design,
   the milestones and what was weighed and not taken are in
